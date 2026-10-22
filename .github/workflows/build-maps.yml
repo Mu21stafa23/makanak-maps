@@ -1,0 +1,65 @@
+# يبني خريطة لكل ولاية سودانية (ملف PMTiles) وينشرها على GitHub Pages، ليحمّلها تطبيق مكانك
+# ويعمل بدون إنترنت. الخرائط تُقص من بناء Protomaps اليومي (بيانات OpenStreetMap).
+# يعمل يدوياً، وتلقائياً أول كل شهر ليبقى محدّثاً.
+name: Build state maps
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 1 * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cut one map file per state
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 3 -o pmtiles.tgz https://github.com/protomaps/go-pmtiles/releases/download/v1.31.2/go-pmtiles_1.31.2_Linux_x86_64.tar.gz
+          tar -xzf pmtiles.tgz pmtiles
+          BUILD=$(curl -sSfL --retry 3 https://build-metadata.protomaps.dev/builds.json \
+            | python3 -c "import json,sys; print(sorted(b['key'] for b in json.load(sys.stdin))[-1])")
+          echo "::notice title=Build::protomaps $BUILD"
+          mkdir -p site/states
+          python3 - <<'PY' > states.txt
+          import json
+          for s in json.load(open("data/states.json")):
+              print(s["letter"], ",".join(str(v) for v in s["bbox"]))
+          PY
+          while read -r letter bbox; do
+            ./pmtiles extract "https://build.protomaps.com/$BUILD" "site/states/$letter.pmtiles" \
+              --bbox="$bbox" > extract.log 2>&1 \
+              || { tail -n 3 extract.log | sed "s/^/::error title=$letter::/"; exit 1; }
+          done < states.txt
+          python3 - "$BUILD" <<'PY'
+          import json, os, sys
+          states = json.load(open("data/states.json"))
+          for s in states:
+              s["file"] = f"states/{s['letter']}.pmtiles"
+              s["bytes"] = os.path.getsize("site/" + s["file"])
+          index = {"source": "Protomaps " + sys.argv[1].removesuffix(".pmtiles"),
+                   "attribution": "© OpenStreetMap contributors, Protomaps", "states": states}
+          json.dump(index, open("site/index.json", "w"), ensure_ascii=False, indent=1)
+          for s in states:
+              print(f"::notice title=Size::{s['letter']} {s['name_ar']} {s['bytes'] // 1048576} MB")
+          PY
+          cp index.html site/
+          touch site/.nojekyll
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

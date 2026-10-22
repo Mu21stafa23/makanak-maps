@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>خرائط مكانك</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; padding: 32px 16px; background: #F6F3EC; color: #1F1F1F;
+         font-family: "Segoe UI", Tahoma, system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 28px; }
+  p { color: #5F6368; line-height: 1.6; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+  td { padding: 10px 14px; border-bottom: 1px solid #EEE; }
+  td.n { direction: ltr; text-align: left; color: #5F6368; }
+  a { color: #0B57D0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>خرائط مكانك</h1>
+  <p>ملف خريطة لكل ولاية سودانية، يحمّله تطبيق <a href="https://makanak.onrender.com">مكانك</a> ليعمل بدون إنترنت.
+     البيانات © OpenStreetMap contributors، والخرائط من Protomaps.</p>
+  <table id="list"><tr><td>جارٍ التحميل…</td></tr></table>
+</main>
+<script>
+  fetch("index.json").then(function (r) { return r.json(); }).then(function (index) {
+    var table = document.getElementById("list");
+    table.textContent = "";
+    index.states.forEach(function (s) {
+      var row = table.insertRow();
+      row.insertCell().textContent = s.letter + " · " + s.name_ar;
+      var size = row.insertCell(); size.className = "n";
+      size.textContent = (s.bytes / 1048576).toFixed(0) + " MB";
+    });
+  });
+</script>
+</body>
+</html>
