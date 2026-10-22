@@ -22,6 +22,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - name: Road graph per state (for directions on the phone) and building counts
+        run: |
+          set -euo pipefail
+          curl -sSfL --retry 3 -o sudan.osm.pbf https://download.geofabrik.de/africa/sudan-latest.osm.pbf
+          mkdir -p site/states
+          python3 - <<'PY' > bboxes.txt
+          import json
+          for s in json.load(open("data/states.json")):
+              print(s["letter"], ",".join(str(v) for v in s["bbox"]))
+          PY
+          echo "{}" > graphs.json
+          while read -r letter bbox; do
+            osmium extract -b "$bbox" sudan.osm.pbf -o "st-$letter.pbf" --overwrite
+            osmium tags-filter "st-$letter.pbf" w/highway -o roads.pbf --overwrite
+            osmium export roads.pbf -f geojsonseq --geometry-types=linestring -o roads.geojsonseq --overwrite
+            osmium tags-filter "st-$letter.pbf" n/highway=traffic_signals -o signals.pbf --overwrite
+            osmium export signals.pbf -f geojsonseq --geometry-types=point -o signals.geojsonseq --overwrite
+            python3 scripts/build_graph.py roads.geojsonseq signals.geojsonseq "site/states/$letter.mkg" \
+              | sed "s/^/::notice title=Graph $letter::/"
+            gzip -9 -f "site/states/$letter.mkg"
+            osmium tags-filter "st-$letter.pbf" w/building -o buildings.pbf --overwrite
+            count=$(osmium fileinfo -e -g data.count.ways buildings.pbf)
+            python3 - "$letter" "$count" <<'PY'
+          import json, os, sys
+          letter, count = sys.argv[1], int(sys.argv[2])
+          g = json.load(open("graphs.json"))
+          g[letter] = {"graph_bytes": os.path.getsize(f"site/states/{letter}.mkg.gz"), "buildings": count}
+          json.dump(g, open("graphs.json", "w"))
+          print(f"::notice title=Buildings::{letter} {count}")
+          PY
+            rm -f "st-$letter.pbf"
+          done < bboxes.txt
       - name: Cut one map file per state
         run: |
           set -euo pipefail
@@ -30,7 +63,6 @@ jobs:
           BUILD=$(curl -sSfL --retry 3 https://build-metadata.protomaps.dev/builds.json \
             | python3 -c "import json,sys; print(sorted(b['key'] for b in json.load(sys.stdin))[-1])")
           echo "::notice title=Build::protomaps $BUILD"
-          mkdir -p site/states
           python3 - <<'PY' > states.txt
           import json
           for s in json.load(open("data/states.json")):
@@ -47,6 +79,10 @@ jobs:
           for s in states:
               s["file"] = f"states/{s['letter']}.pmtiles"
               s["bytes"] = os.path.getsize("site/" + s["file"])
+              extra = json.load(open("graphs.json")).get(s["letter"], {})
+              s["graph"] = f"states/{s['letter']}.mkg.gz"
+              s["graph_bytes"] = extra.get("graph_bytes", 0)
+              s["buildings"] = extra.get("buildings", 0)
           index = {"source": "Protomaps " + sys.argv[1].removesuffix(".pmtiles"),
                    "attribution": "© OpenStreetMap contributors, Protomaps", "states": states}
           json.dump(index, open("site/index.json", "w"), ensure_ascii=False, indent=1)
