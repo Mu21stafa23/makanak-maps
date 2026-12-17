@@ -22,11 +22,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Run tests before building
+        run: python3 -m unittest discover -s tests -v
       - run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
       - name: Road graph per state (for directions on the phone) and building counts
         run: |
           set -euo pipefail
-          curl -sSfL --retry 3 -o sudan.osm.pbf https://download.geofabrik.de/africa/sudan-latest.osm.pbf
+          curl -sSfLR --retry 3 -o sudan.osm.pbf https://download.geofabrik.de/africa/sudan-latest.osm.pbf
+          python3 - <<'PY' > graph-source.txt
+          import datetime, os
+          modified = datetime.datetime.fromtimestamp(
+              os.path.getmtime("sudan.osm.pbf"), datetime.timezone.utc)
+          print("Geofabrik sudan-latest.osm.pbf, file dated "
+                + modified.strftime("%Y-%m-%dT%H:%M:%SZ"))
+          PY
           mkdir -p site/states
           python3 - <<'PY' > bboxes.txt
           import json
@@ -43,8 +52,10 @@ jobs:
             python3 scripts/build_graph.py roads.geojsonseq signals.geojsonseq "site/states/$letter.mkg" \
               | sed "s/^/::notice title=Graph $letter::/"
             gzip -9 -f "site/states/$letter.mkg"
-            osmium tags-filter "st-$letter.pbf" w/building -o buildings.pbf --overwrite
-            count=$(osmium fileinfo -e -g data.count.ways buildings.pbf)
+            osmium tags-filter "st-$letter.pbf" w/building r/building -o buildings.pbf --overwrite
+            ways=$(osmium fileinfo -e -g data.count.ways buildings.pbf)
+            relations=$(osmium fileinfo -e -g data.count.relations buildings.pbf)
+            count=$((ways + relations))
             python3 - "$letter" "$count" <<'PY'
           import json, os, sys
           letter, count = sys.argv[1], int(sys.argv[2])
@@ -59,6 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSfL --retry 3 -o pmtiles.tgz https://github.com/protomaps/go-pmtiles/releases/download/v1.31.2/go-pmtiles_1.31.2_Linux_x86_64.tar.gz
+          echo "3ed7dbf4ec2e6dfe5e25b6f70d1ffc932729f93c86db353bf514dd71010a312f  pmtiles.tgz" | sha256sum -c -
           tar -xzf pmtiles.tgz pmtiles
           BUILD=$(curl -sSfL --retry 3 https://build-metadata.protomaps.dev/builds.json \
             | python3 -c "import json,sys; print(sorted(b['key'] for b in json.load(sys.stdin))[-1])")
@@ -73,24 +85,44 @@ jobs:
               --bbox="$bbox" > extract.log 2>&1 \
               || { tail -n 3 extract.log | sed "s/^/::error title=$letter::/"; exit 1; }
           done < states.txt
+          for f in site/states/*.pmtiles; do ./pmtiles verify "$f"; done
           python3 - "$BUILD" <<'PY'
-          import json, os, sys
+          import datetime, hashlib, json, os, sys
+
+          def sha256(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
           states = json.load(open("data/states.json"))
+          graphs = json.load(open("graphs.json"))
           for s in states:
               s["file"] = f"states/{s['letter']}.pmtiles"
               s["bytes"] = os.path.getsize("site/" + s["file"])
-              extra = json.load(open("graphs.json")).get(s["letter"], {})
+              s["sha256"] = sha256("site/" + s["file"])
+              extra = graphs.get(s["letter"], {})
               s["graph"] = f"states/{s['letter']}.mkg.gz"
-              s["graph_bytes"] = extra.get("graph_bytes", 0)
+              s["graph_bytes"] = os.path.getsize("site/" + s["graph"])
+              s["graph_sha256"] = sha256("site/" + s["graph"])
               s["buildings"] = extra.get("buildings", 0)
-          index = {"source": "Protomaps " + sys.argv[1].removesuffix(".pmtiles"),
-                   "attribution": "© OpenStreetMap contributors, Protomaps", "states": states}
+          index = {
+              "generated_at": datetime.datetime.now(datetime.timezone.utc)
+                  .strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "source": "Protomaps " + sys.argv[1].removesuffix(".pmtiles"),
+              "graph_source": open("graph-source.txt").read().strip(),
+              "attribution": "© OpenStreetMap contributors, Protomaps",
+              "states": states,
+          }
           json.dump(index, open("site/index.json", "w"), ensure_ascii=False, indent=1)
           for s in states:
               print(f"::notice title=Size::{s['letter']} {s['name_ar']} {s['bytes'] // 1048576} MB")
           PY
           cp index.html site/
           touch site/.nojekyll
+      - name: Validate site before publishing
+        run: python3 scripts/validate_site.py site data/states.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
