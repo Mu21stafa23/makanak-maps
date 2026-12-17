@@ -25,15 +25,27 @@
   <table id="list"><tr><td>جارٍ التحميل…</td></tr></table>
 </main>
 <script>
-  fetch("index.json").then(function (r) { return r.json(); }).then(function (index) {
-    var table = document.getElementById("list");
+  var table = document.getElementById("list");
+  fetch("index.json").then(function (r) {
+    if (!r.ok) throw new Error(r.status);
+    return r.json();
+  }).then(function (index) {
     table.textContent = "";
     index.states.forEach(function (s) {
       var row = table.insertRow();
       row.insertCell().textContent = s.letter + " · " + s.name_ar;
       var size = row.insertCell(); size.className = "n";
-      size.textContent = (s.bytes / 1048576).toFixed(0) + " MB";
+      size.textContent = ((s.bytes + (s.graph_bytes || 0)) / 1048576).toFixed(1) + " MB";
     });
+    if (index.generated_at) {
+      var note = document.createElement("p");
+      note.textContent = "آخر تحديث: " + index.generated_at.slice(0, 10);
+      table.after(note);
+    }
+  }).catch(function () {
+    table.textContent = "";
+    table.insertRow().insertCell().textContent =
+      "تعذّر تحميل قائمة الخرائط، حاول مرة أخرى لاحقًا.";
   });
 </script>
 </body>

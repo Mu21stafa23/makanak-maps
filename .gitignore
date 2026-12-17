@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+site/
+*.osm.pbf
+*.geojsonseq
+graphs.json
+graph-source.txt
+bboxes.txt
+states.txt
+extract.log
+pmtiles
+pmtiles.tgz
